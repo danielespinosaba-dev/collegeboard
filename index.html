@@ -221,6 +221,7 @@
         <div class="field"><label>Correo electrónico</label><input type="email" id="loginEmail" placeholder="tu@escuela.edu.mx" autocomplete="email"></div>
         <div class="field"><label>Contraseña</label><input type="password" id="loginPassword" placeholder="••••••••" autocomplete="current-password"></div>
         <button class="btn btn-primary btn-full" onclick="doLogin()">Iniciar sesión</button>
+        <div class="login-toggle"><a onclick="doForgotPassword()">¿Olvidaste tu contraseña?</a></div>
         <div class="login-toggle">¿No tienes cuenta? <a onclick="toggleAuth()">Crear cuenta</a></div>
       </div>
       <div id="registerForm" style="display:none;">
@@ -583,22 +584,34 @@ window.onload = async () => {
   const { data: { session } } = await sb.auth.getSession();
   if (session) {
     let { data } = await sb.from('teachers').select('*').eq('user_id', session.user.id).single();
-    if (!data) data = await completeRegistrationFromMetadata('teachers', session);
+    if (!data) data = (await completeRegistrationFromMetadata('teachers', session)).data;
     if (data) { currentTeacher = data; showApp(); return; }
   }
   document.getElementById('authSection').style.display = 'block';
 };
 async function completeRegistrationFromMetadata(table, session) {
-  const profile = session?.user?.user_metadata;
-  if (!profile || !profile.email) return null;
+  const profile = { ...(session?.user?.user_metadata || {}), email: session?.user?.email };
+  if (!profile.email) return { data: null, error: 'Sesión sin correo' };
   const res = await fetch('/api/complete-registration', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ table, accessToken: session.access_token, profile })
   });
-  if (!res.ok) return null;
-  const json = await res.json();
-  return json.data || null;
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) return { data: null, error: json.error?.message || json.error || 'No se pudo completar el registro' };
+  return { data: json.data || null, error: null };
+}
+function authErrorMessage(error) {
+  const msg = (error?.message || '').toLowerCase();
+  if (msg.includes('email not confirmed')) return 'Tu correo aún no está confirmado. Revisa tu bandeja de entrada (y spam).';
+  if (msg.includes('invalid login credentials')) return 'Correo o contraseña incorrectos';
+  return error?.message || 'No se pudo iniciar sesión';
+}
+async function doForgotPassword() {
+  const email = document.getElementById('loginEmail').value.trim();
+  if (!email) return toast('Escribe tu correo arriba y vuelve a dar clic');
+  const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: `${location.origin}/reset-password.html` });
+  toast(error ? 'No se pudo enviar: ' + error.message : 'Te enviamos un correo para restablecer tu contraseña');
 }
  
 function showApp() {
@@ -624,10 +637,13 @@ async function doLogin() {
   const password = document.getElementById('loginPassword').value;
   if (!email || !password) return toast('Completa todos los campos');
   const { data: authData, error: authError } = await sb.auth.signInWithPassword({ email, password });
-  if (authError || !authData.user) return toast('Credenciales incorrectas');
+  if (authError || !authData.user) return toast(authErrorMessage(authError));
   let { data } = await sb.from('teachers').select('*').eq('user_id', authData.user.id).single();
-  if (!data) data = await completeRegistrationFromMetadata('teachers', authData.session);
-  if (!data) return toast('Credenciales incorrectas');
+  if (!data) {
+    const result = await completeRegistrationFromMetadata('teachers', authData.session);
+    if (!result.data) return toast(result.error);
+    data = result.data;
+  }
   currentTeacher = data;
   showApp();
 }
@@ -651,7 +667,7 @@ async function doRegister() {
     body: JSON.stringify({ table: 'teachers', accessToken: session.access_token, profile: { name, email } })
   });
   const json = await res.json();
-  if (!res.ok) return toast(json.error?.code === '23505' ? 'Este correo ya está registrado' : 'Error al crear cuenta');
+  if (!res.ok) return toast(json.error?.message || json.error || 'Error al crear cuenta');
   currentTeacher = json.data;
   showApp();
 }
